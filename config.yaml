@@ -1,0 +1,92 @@
+# 路径相对于本配置文件。Hub 编号和版本供其他机器使用，本地路径可留空。
+model:
+  # 冻结底座的模型编号和固定版本。
+  base_id: Qwen/Qwen3-0.6B
+  base_revision: c1899de289a04d12100db370d81485cdf75e47ca
+  # 优先读取本地底座，留空时按上面的版本下载。
+  base_path: null
+head:
+  # 每次选择一种打分方式。加载检查点时按其记录自动恢复。
+  type: pointer
+  # 对应候选项的位置。Marker 和词表初始化的 Slot 要求单字符对应单个 token。
+  symbols: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+marker:
+  # candidates 只比较候选项；full_vocab 在答案位置用整个词表计算交叉熵。
+  loss_scope: candidates
+slot:
+  # 槽位是位置，不能把它当作固定的业务类别。
+  num_slots: 16
+  # token_rows 从词表复制初值；random 随机初始化。
+  init: token_rows
+  bias: true
+pointer:
+  # 查询向量和选项向量共同投影到该维度。
+  projection_dim: 256
+  # 在投影前对每个向量做无可训练参数的 LayerNorm。
+  normalize: true
+  bias: true
+mlp:
+  # 问题、选项和逐元素乘积拼接后，先映射到该维度。
+  hidden_dim: 256
+  # 分别标准化区间均值和乘积特征，限制极端分数。
+  normalize: true
+  dropout: 0.1
+lora:
+  # 低秩矩阵的秩及缩放分子，实际缩放系数为 alpha / r。
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  # 默认只调整注意力的查询和值投影，减小训练和保存开销。
+  target_modules: [q_proj, v_proj]
+data:
+  # data/choice 是 MASSIVE，data/c3 是仅限非商业研究的中文阅读理解。
+  # 训练与推理均读取此目录，切换数据时两步使用同一路径。
+  directory: data/choice
+  # demo 从现有文件抽样，三个数分别控制训练、验证和测试规模。
+  demo_train_size: 2000
+  demo_validation_size: 400
+  demo_test_size: 400
+  # 以下三个数仅用于 prepare 构建数据。full 直接读取分区文件中的全部记录。
+  train_size: 4000
+  validation_size: 600
+  test_size: 1000
+  # 固定数据抽样，保证两次推理比较同一批样本。
+  seed: 42
+training:
+  # 控制样本顺序、选项排列和模型训练中的随机性。
+  seed: 42
+  # 最多训练几轮，每轮结束后验证一次。
+  epochs: 3
+  # 一次前向处理的样本数。
+  batch_size: 4
+  # 每次参数更新累积的批数，默认有效批大小为 4 × 4 = 16。
+  accumulation_steps: 4
+  # LoRA 参数的学习率。
+  learning_rate: 0.0002
+  # 可训练决策头的学习率，留空则跟随 LoRA；Marker 必须留空。
+  head_learning_rate: null
+  # AdamW 的权重衰减系数。
+  weight_decay: 0.01
+  # 预热后的学习率策略，可选 linear、cosine 或 constant。
+  scheduler: linear
+  # 预热步数占计划更新步数的比例。
+  warmup_ratio: 0.05
+  # 更新参数前将梯度范数裁剪至该上限。
+  max_grad_norm: 1.0
+  # accuracy 优先选正确率高的轮次，也可选 nll 或 brier，二者越低越好。
+  metric_for_best_model: accuracy
+  # 主指标连续多少轮未改善时早停，0 表示关闭。
+  patience: 2
+  # 训练时随机排列候选项，并根据标签文字重新计算正确下标。
+  shuffle_options: true
+  # 通过重算中间激活降低显存占用。
+  gradient_checkpointing: false
+runtime:
+  # auto 优先使用 CUDA，也可指定 cpu 或 cuda。
+  device: auto
+  # auto 在支持的 CUDA 上选择 bf16，也可手动指定 fp32 或 bf16。
+  precision: auto
+  # 正文、问题、选项和模板的总 token 上限。
+  max_length: 512
+  # 验证和独立推理时每个批次的样本数。
+  eval_batch_size: 4

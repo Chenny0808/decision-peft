@@ -1,0 +1,11 @@
+# 本机已验证的核心版本；CUDA 版 PyTorch 请按设备选择安装源。
+torch==2.8.0
+transformers==5.5.0
+peft==0.19.1
+accelerate==1.14.0
+huggingface-hub==1.19.0
+safetensors==0.8.0
+pydantic>=2.8,<3
+PyYAML==6.0.3
+# 仅重建内置数据时使用。
+pyarrow==24.0.0
