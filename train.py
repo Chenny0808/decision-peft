@@ -88,6 +88,7 @@ def train_epoch(
             if params.shuffle_options:
                 batch = [
                     row.model_copy(update={"options": rng.sample(row.options, len(row.options))})
+                    if row.kind == "choice" else row
                     for row in batch
                 ]
             encoded = [model.encoder.encode(row) for row in batch]

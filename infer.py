@@ -53,6 +53,10 @@ def predict(cfg: Settings, args: argparse.Namespace) -> None:
     rows = select_samples(rows, mode, args.limit, cfg.data.demo_test_size, cfg.data.seed)
     if args.output and args.output.exists():
         raise FileExistsError(f"输出目录已存在：{args.output}")
+    if len({row.label is None for row in rows}) > 1:
+        raise ValueError("有标签评估与无标签推理请分别提交")
+    if args.check_order and not any(row.kind == "choice" for row in rows):
+        raise ValueError("只有 choice 支持候选逆序检查")
     temperature = 1.0
     if args.calibration:
         if args.checkpoint is None:
@@ -70,16 +74,17 @@ def predict(cfg: Settings, args: argparse.Namespace) -> None:
     metrics = score_predictions(results) if all(x.sample.label is not None for x in results) else None
     order = None
     if args.check_order:
-        reversed_rows = [x.model_copy(update={"options": x.options[::-1]}) for x in rows]
+        choices = [x for x in results if x.sample.kind == "choice"]
+        reversed_rows = [x.sample.model_copy(update={"options": x.sample.options[::-1]}) for x in choices]
         alternate = predict_rows(model, reversed_rows, cfg.runtime.eval_batch_size, temperature)
-        matched = sum(a.predicted == b.predicted for a, b in zip(results, alternate, strict=True))
-        order = {"samples": len(rows), "agreement": matched / len(rows)}
+        matched = sum(a.predicted == b.predicted for a, b in zip(choices, alternate, strict=True))
+        order = {"samples": len(choices), "agreement": matched / len(choices)}
         if metrics:
             order["reversed_accuracy"] = score_predictions(alternate)["accuracy"]
         print(f"[OK] 候选顺序反转后答案一致率 {order['agreement']:.4f}")
     if args.output:
         args.output.mkdir(parents=True, exist_ok=False)
-        write_rows(args.output / "predictions.jsonl", [x.model_dump() for x in results])
+        write_rows(args.output / "predictions.jsonl", [x.export_answer() for x in results])
         write_json(args.output / "config.json", cfg.model_dump(mode="json"))
         write_json(
             args.output / "source.json",
@@ -101,7 +106,7 @@ def predict(cfg: Settings, args: argparse.Namespace) -> None:
     elif args.text is None:
         print(f"[OK] 完成 {len(rows)} 条预测，结果保存于 {args.output}")
     if args.text is not None:
-        print(json.dumps(results[0].model_dump(), ensure_ascii=False, indent=2))
+        print(json.dumps(results[0].export_answer(), ensure_ascii=False, indent=2))
 
 
 def main() -> None:

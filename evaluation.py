@@ -27,6 +27,38 @@ class Prediction(Schema):
     probabilities: dict[str, float]
     truncated: bool
 
+    @model_validator(mode="before")
+    @classmethod
+    def parse_answer(cls, raw: object) -> object:
+        """读取标准预测和旧版扁平预测，重新从分布计算派生量。"""
+        if isinstance(raw, dict) and "answers" in raw:
+            sample = Sample.model_validate(raw["sample"])
+            if raw["id"] != sample.id or set(raw["answers"]) != {sample.task}:
+                raise ValueError("预测与样本标识或问题名不一致")
+            answer = raw["answers"][sample.task]
+            if answer["type"] != sample.kind:
+                raise ValueError("预测与问题类型不一致")
+            raw = dict(sample=sample, predicted=answer["predicted"],
+                       probabilities=answer["probabilities"], truncated=answer["truncated"])
+        return raw
+
+    def expected_score(self) -> float:
+        """按数值键计算期望分数，支持非等距量表。"""
+        value = sum(int(key) * prob for key, prob in self.probabilities.items())
+        return value
+
+    def export_answer(self) -> dict:
+        """按问题名返回业务键、概率与类型专属输出。"""
+        row = self.sample
+        answer = dict(type=row.kind, predicted=self.predicted, probabilities=self.probabilities,
+                      truncated=self.truncated)
+        if row.kind == "noul":
+            answer["p_yes"] = self.probabilities["yes"]
+        elif row.kind == "score":
+            answer["expected_score"] = self.expected_score()
+        result = dict(id=row.id, sample=row.model_dump(), answers={row.task: answer})
+        return result
+
     @model_validator(mode="after")
     def validate_distribution(self) -> "Prediction":
         """确保预测的候选和分布与原始问题一致。"""
@@ -69,7 +101,14 @@ def summarize(predictions: list[Prediction]) -> dict:
     }
     # 阅读理解中，选项文本随题目变化。把这些文本当固定类别计算 F1 会误导。
     labels = set(predictions[0].sample.options)
-    if size > 1 and all(set(x.sample.options) == labels for x in predictions):
+    first = predictions[0].sample
+    same_scale = all(x.sample.task == first.task and x.sample.kind == first.kind
+                     and x.sample.criteria == first.criteria for x in predictions)
+    if same_scale and first.kind == "score":
+        errors = [x.expected_score() - int(x.sample.label) for x in predictions]
+        metrics["mae"] = sum(abs(e) for e in errors) / size
+        metrics["rmse"] = math.sqrt(sum(e * e for e in errors) / size)
+    if size > 1 and same_scale and first.kind != "score":
         gold = Counter(x.sample.label for x in predictions)
         counts = Counter(x.predicted for x in predictions)
         classes = {}
@@ -86,12 +125,15 @@ def score_predictions(predictions: list[Prediction]) -> dict:
     """分别汇总整体、任务和候选数，避免混合任务的均值掩盖差异。"""
     if not predictions or any(item.sample.label is None for item in predictions):
         raise ValueError("评估需要非空且全部带标签的预测")
+    types: dict[str, list[Prediction]] = {}
     tasks: dict[str, list[Prediction]] = {}
     sizes: dict[int, list[Prediction]] = {}
     for item in predictions:
+        types.setdefault(item.sample.kind, []).append(item)
         tasks.setdefault(item.sample.task, []).append(item)
         sizes.setdefault(len(item.sample.options), []).append(item)
     scores = summarize(predictions)
+    scores["by_type"] = {kind: summarize(items) for kind, items in types.items()}
     scores["by_task"] = {name: summarize(items) for name, items in tasks.items()}
     scores["by_option_count"] = {str(k): summarize(items) for k, items in sizes.items()}
     return scores

@@ -99,7 +99,7 @@ class ChoiceEncoder:
             raise ValueError(f"{row.id} 有 {len(row.options)} 项，当前头最多支持 {self.limit} 项")
         tail = self.tokenize("\n问题：")
         spans = []
-        for i, content in enumerate([row.question, *row.options]):
+        for i, content in enumerate([row.question, *(row.criteria[key] for key in row.options)]):
             if i:
                 # 无词表约束的头超出字母表后，继续使用带括号的位置编号。
                 symbol = self.symbols[i - 1] if i <= len(self.symbols) else f"({i})"

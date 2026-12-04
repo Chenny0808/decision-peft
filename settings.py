@@ -18,7 +18,7 @@ import random
 import unicodedata
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer
 
 
 class Schema(BaseModel):
@@ -145,26 +145,106 @@ class Settings(Schema):
     runtime: RuntimeSettings
 
 
-class Sample(Schema):
-    """一条决策问题；推理可省略标签，训练和评估要求有标签。"""
+class Question(Schema):
+    """一道题的候选键、顺序和可见描述。"""
 
-    task: str = Field(default="choice", min_length=1)
-    id: str = Field(min_length=1)
-    text: str = Field(min_length=1)
-    question: str = Field(min_length=1)
-    options: list[str] = Field(min_length=2, max_length=255)
-    label: Optional[str] = None
+    type: Literal["choice", "noul", "score"]
+    instructions: str
+    labels: list[str] = Field(min_length=2, max_length=255)
+    criteria: dict[str, str]
 
     @model_validator(mode="after")
-    def validate_options(self) -> "Sample":
-        """验证候选项彼此不同、非空，且包含标注答案。"""
-        if not self.text.strip() or not self.question.strip():
-            raise ValueError("正文和问题必须包含有效字符")
-        if len(set(self.options)) != len(self.options) or any(not item.strip() for item in self.options):
-            raise ValueError("候选项为空或重复")
-        if self.label is not None and self.label not in self.options:
-            raise ValueError("标签必须是候选项之一")
+    def validate_candidates(self) -> "Question":
+        """布尔固定 no/yes，评分使用严格递增的整数键。"""
+        if len(set(self.labels)) != len(self.labels) or set(self.labels) != self.criteria.keys():
+            raise ValueError("labels 必须互异，并与 criteria 的键完全一致")
+        descriptions = list(self.criteria.values())
+        if any(not x.strip() for x in [self.instructions, *self.labels, *descriptions]):
+            raise ValueError("问题、候选键和描述不能为空")
+        if len(set(descriptions)) != len(descriptions):
+            raise ValueError("选项描述重复")
+        if self.type == "noul" and self.labels != ["no", "yes"]:
+            raise ValueError("noul 的 labels 必须是 no、yes，按此顺序")
+        if self.type == "score":
+            values = [int(x) for x in self.labels]
+            if values != sorted(values) or any(str(v) != k or abs(v) > 2**53-1
+                                                for k, v in zip(self.labels, values)):
+                raise ValueError("score 的键必须是从小到大排列的安全整数字符串")
         return self
+
+
+class Target(Schema):
+    """唯一正确的候选键。"""
+
+    label: str
+
+
+class DecisionRecord(Schema):
+    """统一对外协议，每条记录包含一道问题。"""
+
+    id: str
+    state: str
+    questions: dict[str, Question] = Field(min_length=1, max_length=1)
+    targets: Optional[dict[str, Target]] = None
+    meta: dict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "DecisionRecord":
+        """训练答案必须对应问题名和候选键。"""
+        name, question = next(iter(self.questions.items()))
+        if not all(x.strip() for x in (self.id, self.state, name)):
+            raise ValueError("id、state 和问题名不能为空")
+        if self.targets is not None:
+            if set(self.targets) != {name} or self.targets[name].label not in question.labels:
+                raise ValueError("targets 与问题名或候选键不匹配")
+        return self
+
+
+class Sample(Schema):
+    """内部用有序键索引监督和概率，兼容旧单选并统一导出标准记录。"""
+
+    task: str = "choice"
+    id: str
+    text: str
+    question: str
+    options: list[str]
+    label: Optional[str] = None
+    kind: Literal["choice", "noul", "score"] = "choice"
+    criteria: dict[str, str]
+    meta: dict = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_record(cls, raw: object) -> dict:
+        """将原文即答案的旧格式转换为候选键与描述相同的单选题。"""
+        if isinstance(raw, dict) and "text" in raw:
+            if set(raw) - {"id", "task", "text", "question", "options", "label"}:
+                raise ValueError("旧格式不能混入其他字段")
+            name = raw.get("task", "choice")
+            options = raw.get("options")
+            if not isinstance(name, str) or not isinstance(options, list) or not all(isinstance(x, str) for x in options):
+                raise ValueError("旧格式要求字符串任务名及字符串候选列表")
+            question = dict(type="choice", instructions=raw.get("question"), labels=options,
+                            criteria={x: x for x in options})
+            targets = {name: {"label": raw["label"]}} if raw.get("label") is not None else None
+            raw = dict(id=raw.get("id"), state=raw["text"], questions={name: question}, targets=targets)
+        record = DecisionRecord.model_validate(raw)
+        name, item = next(iter(record.questions.items()))
+        fields = dict(id=record.id, task=name, text=record.state, question=item.instructions,
+                      options=item.labels, kind=item.type, criteria=item.criteria, meta=record.meta,
+                      label=record.targets[name].label if record.targets else None)
+        return fields
+
+    @model_serializer
+    def export_record(self) -> dict:
+        """训练与推理共享输入，监督和元信息不进入编码器。"""
+        question = dict(type=self.kind, instructions=self.question, labels=self.options, criteria=self.criteria)
+        result = dict(id=self.id, state=self.text, questions={self.task: question})
+        if self.label is not None:
+            result["targets"] = {self.task: {"label": self.label}}
+        if self.meta:
+            result["meta"] = self.meta
+        return result
 
 
 def load_settings(path: Path, overrides: Optional[list[str]] = None) -> Settings:
